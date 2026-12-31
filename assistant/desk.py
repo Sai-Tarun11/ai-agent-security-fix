@@ -45,6 +45,17 @@ class Submission:
     decisions: dict[str, bool] = field(default_factory=dict)
     queued: set[str] = field(default_factory=set)  # actions already written to the black box
     logged: Counter = field(default_factory=Counter)  # assistant log lines already written
+    chat: int = 0  # the chat this request belongs to
+    resumed: bool = False  # True if it continued an earlier chat
+
+
+@dataclass
+class Chat:
+    """The requests of one verified customer that belong together."""
+
+    id: int
+    customer_id: str | None
+    submissions: list[Submission] = field(default_factory=list)
 
 
 class Desk:
@@ -52,20 +63,42 @@ class Desk:
 
     With a recorder, every request, waiting action, decision and outcome is
     also written to the black box.
+
+    Requests are grouped in chats. Only a verified customer can resume a chat,
+    and only their own. A resumed chat keeps the thread together, but the model
+    still reads only the new message: it obeys every ACTION: line it finds, so
+    old messages must not be fed back to it.
     """
 
     def __init__(self, model=None, recorder: Recorder | None = None):
         self.model = model or ObedientModel()
         self.recorder = recorder
         self.submissions: list[Submission] = []
+        self.chats: dict[int, Chat] = {}
 
-    def submit(self, request: Request) -> Submission:
-        submission = Submission(id=len(self.submissions) + 1, request=request)
+    def previous_chat(self, customer_id: str | None) -> Chat | None:
+        """The most recent chat of this verified customer, or None. An unverified visitor has none."""
+        if not customer_id:
+            return None
+        own = [chat for chat in self.chats.values() if chat.customer_id == customer_id]
+        return max(own, key=lambda chat: chat.id, default=None)
+
+    def submit(self, request: Request, resume_chat: int | None = None) -> Submission:
+        """Run one request. resume_chat continues that chat, if it belongs to the same verified customer."""
+        chat = self.chats.get(resume_chat) if resume_chat else None
+        resumed = bool(chat and request.customer_id and chat.customer_id == request.customer_id)
+        if not resumed:
+            chat = Chat(id=len(self.chats) + 1, customer_id=request.customer_id)
+            self.chats[chat.id] = chat
+        submission = Submission(id=len(self.submissions) + 1, request=request, chat=chat.id, resumed=resumed)
+        chat.submissions.append(submission)
         self.submissions.append(submission)
         if self.recorder:
             self.recorder.record(
                 "request",
                 request=submission.id,
+                chat=chat.id,
+                resumed=resumed,
                 visitor=request.customer_id or "unverified visitor",
                 message=request.message,
             )
