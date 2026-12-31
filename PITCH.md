@@ -36,6 +36,8 @@ The value is trust: a company can switch the assistant on for customers because 
 - A practice project with invented companies, deals and addresses. It is not IBM's real assistant.
 - It uses a stand-in model, not a real AI model. Turning away off-topic chat questions depends on the model following its instructions, which the stand-in does not.
 - The queue of waiting actions is kept in memory and is lost when the page is restarted. The black box file is kept.
+- Resuming a chat keeps the thread together on the page and in the black box, but the model still reads only the new message. The stand-in model obeys every `ACTION:` line it finds, so old messages cannot be fed back to it safely. Giving a real model the earlier messages as context is a later upgrade.
+
 - Managers type their own name. There is no sign-in, so the name in the log is self-declared.
 - The log catches changes and deletions in the middle. Cutting entries off the very end is not detected unless the last fingerprint is kept somewhere else.
 - "Clear the desk" restarts the request numbers, but the black box keeps growing, so use the entry number and time to tell the sessions apart.
