@@ -79,6 +79,10 @@ select, button { font-size: 14px; padding: 6px 10px; }
 .tag { display: inline-block; padding: 1px 8px; font-size: 12px; background: #e0e0e0; }
 .approved { background: #a7f0ba; } .rejected { background: #ffd7d9; } .waiting { background: #fcf4d6; }
 .muted { color: #6f6f6f; font-size: 13px; }
+.banner { padding: 8px 12px; font-weight: 600; }
+.banner.ok { background: #a7f0ba; } .banner.bad { background: #ffd7d9; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+td, th { border-bottom: 1px solid #e0e0e0; padding: 4px 6px; text-align: left; vertical-align: top; }
 ul { margin: 4px 0; padding-left: 20px; font-size: 14px; }
 """
 
@@ -140,6 +144,29 @@ def render_submission(submission: Submission) -> str:
     )
 
 
+def render_blackbox() -> str:
+    """The black box: whether the log is intact, and its latest entries."""
+    recorder = desk.recorder
+    if recorder is None:
+        return ""
+    intact, message = recorder.verify()
+    banner = f'<p class="banner {"ok" if intact else "bad"}">{"Intact" if intact else "ALTERED"}: {escape(message)}</p>'
+    rows = ""
+    for entry in reversed(recorder.entries()[-15:]):
+        said = ", ".join(f"{key}: {value}" for key, value in entry.get("details", {}).items())
+        rows += (
+            f"<tr><td>#{escape(str(entry.get('n')))}</td><td>{escape(str(entry.get('time')))}</td>"
+            f"<td>{escape(str(entry.get('event')))}</td><td>{escape(said[:200])}</td></tr>"
+        )
+    table = f"<table><tr><th>No.</th><th>Time (UTC)</th><th>Event</th><th>Details</th></tr>{rows}</table>" if rows else ""
+    return (
+        "<section><h2>3. Black box</h2>"
+        '<p class="muted">Every request, decision and outcome is written to blackbox.jsonl. '
+        "Each entry carries a fingerprint of the one before it, so a change by hand is caught.</p>"
+        f"{banner}{table}</section>"
+    )
+
+
 def render_page() -> str:
     options = '<option value="">Unverified visitor (no account)</option>' + "".join(
         f'<option value="{escape(key)}">{escape(record["company"])}</option>' for key, record in crm.ACCOUNTS.items()
@@ -164,6 +191,7 @@ def render_page() -> str:
 <button>Send to the assistant</button></form>
 <form method="post" action="/reset"><p><button class="muted">Clear the desk</button></p></form></section>
 <section><h2>2. Waiting for a person</h2>{render_waiting()}</section>
+{render_blackbox()}
 {history}
 </main>
 <script>
