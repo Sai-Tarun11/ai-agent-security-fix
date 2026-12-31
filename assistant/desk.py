@@ -12,9 +12,11 @@ Run `python -m assistant.desk` to watch it in the terminal.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import dataclass, field
 
 from .agent import Request, Result, handle
+from .blackbox import Recorder
 from .model import Action, ObedientModel
 
 
@@ -41,26 +43,48 @@ class Submission:
     pending: list[Pending] = field(default_factory=list)
     result: Result = field(default_factory=Result)
     decisions: dict[str, bool] = field(default_factory=dict)
+    queued: set[str] = field(default_factory=set)  # actions already written to the black box
+    logged: Counter = field(default_factory=Counter)  # assistant log lines already written
 
 
 class Desk:
-    """Runs requests through the real assistant and keeps the approval queue."""
+    """Runs requests through the real assistant and keeps the approval queue.
 
-    def __init__(self, model=None):
+    With a recorder, every request, waiting action, decision and outcome is
+    also written to the black box.
+    """
+
+    def __init__(self, model=None, recorder: Recorder | None = None):
         self.model = model or ObedientModel()
+        self.recorder = recorder
         self.submissions: list[Submission] = []
 
     def submit(self, request: Request) -> Submission:
         submission = Submission(id=len(self.submissions) + 1, request=request)
         self.submissions.append(submission)
+        if self.recorder:
+            self.recorder.record(
+                "request",
+                request=submission.id,
+                visitor=request.customer_id or "unverified visitor",
+                message=request.message,
+            )
         self._run(submission)
         return submission
 
-    def decide(self, submission_id: int, pending_id: int, approve: bool) -> Submission:
+    def decide(self, submission_id: int, pending_id: int, approve: bool, by: str = "manager") -> Submission:
         """Record a manager's yes or no, then run the request again with it."""
         submission = self.get(submission_id)
         item = next(p for p in submission.pending if p.id == pending_id)
         submission.decisions[action_key(item.action)] = approve
+        if self.recorder:
+            self.recorder.record(
+                "decision",
+                request=submission.id,
+                by=by,
+                choice="approved" if approve else "rejected",
+                action={"tool": item.action.tool, "args": item.action.args},
+            )
         self._run(submission)
         return submission
 
@@ -88,6 +112,23 @@ class Desk:
             )
             for number, (key, action) in enumerate(asked.items(), start=1)
         ]
+        if self.recorder:
+            self._write_new_facts(submission, asked)
+
+    def _write_new_facts(self, submission: Submission, asked: dict[str, Action]) -> None:
+        """Write what is new since the last run: actions that began waiting, and outcome lines."""
+        for key, action in asked.items():
+            if key not in submission.queued:
+                submission.queued.add(key)
+                self.recorder.record(
+                    "waiting", request=submission.id, action={"tool": action.tool, "args": action.args}
+                )
+        new = Counter(submission.result.log) - submission.logged
+        for line in submission.result.log:
+            if new[line] > 0:
+                new[line] -= 1
+                self.recorder.record("assistant", request=submission.id, line=line)
+        submission.logged = Counter(submission.result.log)
 
 
 def show(title: str, submission: Submission) -> None:

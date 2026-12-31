@@ -18,10 +18,11 @@ from urllib.parse import parse_qs
 
 from . import crm
 from .agent import Request
+from .blackbox import Recorder
 from .desk import Desk, Pending, Submission
 
 HOST, PORT = "127.0.0.1", 8765
-desk = Desk()
+desk = Desk(recorder=Recorder())
 
 # One-click examples: (button label, who the visitor is, what they type).
 SCENARIOS = [
@@ -103,6 +104,7 @@ def render_waiting() -> str:
             '<form method="post" action="/decide">'
             f'<input type="hidden" name="submission" value="{submission.id}">'
             f'<input type="hidden" name="item" value="{item.id}">'
+            '<input name="by" required maxlength="60" placeholder="Your name"> '
             '<button class="approve" name="choice" value="yes">Approve</button> '
             '<button class="reject" name="choice" value="no">Reject</button>'
             "</form></div>"
@@ -200,9 +202,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/submit":
             desk.submit(Request(message=form.get("message", ""), customer_id=form.get("customer") or None))
         elif self.path == "/decide":
-            desk.decide(int(form["submission"]), int(form["item"]), form.get("choice") == "yes")
+            by = form.get("by", "").strip()[:60] or "unnamed"
+            desk.decide(int(form["submission"]), int(form["item"]), form.get("choice") == "yes", by=by)
         elif self.path == "/reset":
-            desk = Desk()
+            desk = Desk(recorder=desk.recorder)  # the queue is cleared, the black box is kept
         self._redirect()
 
     def log_message(self, format, *args) -> None:  # keep the terminal quiet
