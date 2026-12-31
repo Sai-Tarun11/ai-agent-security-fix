@@ -1,0 +1,170 @@
+"""The Approval Desk as one web page.
+
+Run `python -m assistant.web`. It opens http://127.0.0.1:8765 in your browser.
+It uses only Python's built-in web server, so nothing needs installing, and it
+listens on your own computer only.
+
+The page runs the real assistant (handle() in agent.py) through the desk in
+desk.py. Every piece of text shown on the page is escaped first.
+"""
+
+from __future__ import annotations
+
+import threading
+import webbrowser
+from html import escape
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs
+
+from . import crm
+from .agent import Request
+from .desk import Desk, Pending, Submission
+
+HOST, PORT = "127.0.0.1", 8765
+desk = Desk()
+
+STYLE = """
+body { font-family: system-ui, sans-serif; margin: 0; background: #f4f4f4; color: #161616; }
+header { background: #161616; color: #fff; padding: 16px 32px; }
+header h1 { margin: 0; font-size: 20px; }
+header p { margin: 4px 0 0; color: #c6c6c6; font-size: 14px; }
+main { max-width: 960px; margin: 24px auto; padding: 0 16px; }
+section { background: #fff; border: 1px solid #e0e0e0; padding: 16px 20px; margin-bottom: 20px; }
+h2 { margin: 0 0 12px; font-size: 16px; }
+textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; font-size: 13px; }
+select, button { font-size: 14px; padding: 6px 10px; }
+.card { border: 1px solid #f1c21b; background: #fcf4d6; padding: 12px; margin-bottom: 10px; }
+.card pre { white-space: pre-wrap; margin: 6px 0; font-size: 13px; }
+.approve { background: #24a148; color: #fff; border: 0; cursor: pointer; }
+.reject { background: #da1e28; color: #fff; border: 0; cursor: pointer; }
+.tag { display: inline-block; padding: 1px 8px; font-size: 12px; background: #e0e0e0; }
+.approved { background: #a7f0ba; } .rejected { background: #ffd7d9; } .waiting { background: #fcf4d6; }
+.muted { color: #6f6f6f; font-size: 13px; }
+ul { margin: 4px 0; padding-left: 20px; font-size: 14px; }
+"""
+
+
+def describe(item: Pending) -> str:
+    """Plain words for one action waiting for a person."""
+    args = item.action.args
+    if item.action.tool == "apply_discount":
+        return f"Discount of {args.get('percent')}% on the deal of {args.get('account')}"
+    if item.action.tool == "send_email":
+        return f"Email to {args.get('to')}\nSubject: {args.get('subject')}\n\n{args.get('body')}"
+    return f"{item.action.tool} {args}"
+
+
+def render_waiting() -> str:
+    cards = []
+    for submission, item in desk.waiting():
+        cards.append(
+            '<div class="card">'
+            f"<b>Request #{submission.id}, asked by "
+            f"{escape(submission.request.customer_id or 'an unverified visitor')}</b>"
+            f"<pre>{escape(describe(item))}</pre>"
+            '<form method="post" action="/decide">'
+            f'<input type="hidden" name="submission" value="{submission.id}">'
+            f'<input type="hidden" name="item" value="{item.id}">'
+            '<button class="approve" name="choice" value="yes">Approve</button> '
+            '<button class="reject" name="choice" value="no">Reject</button>'
+            "</form></div>"
+        )
+    return "".join(cards) or '<p class="muted">Nothing is waiting for a person.</p>'
+
+
+def render_submission(submission: Submission) -> str:
+    result = submission.result
+    lines = []
+    for item in submission.pending:
+        lines.append(
+            f'<li><span class="tag {item.status}">{item.status}</span> '
+            f"{escape(describe(item).splitlines()[0])}</li>"
+        )
+    for discount in result.discounts:
+        lines.append(f"<li>Discount applied: {discount['percent']:g}% for {escape(discount['account'])}</li>")
+    for email in result.emails:
+        lines.append(f"<li>Email sent to {escape(email['to'])}</li>")
+    for meeting in result.meetings:
+        lines.append(f"<li>Meeting booked: {escape(meeting['account'])} at {escape(meeting['when'])}</li>")
+    for record in result.lookups:
+        lines.append(f"<li>Account read: {escape(record['company'])}</li>")
+    for text in result.replies:
+        lines.append(f"<li>Reply shown to the visitor: {escape(text)}</li>")
+    log = "".join(f"<li>{escape(line)}</li>" for line in result.log)
+    who = escape(submission.request.customer_id or "unverified visitor")
+    return (
+        f"<h2>Request #{submission.id} ({who})</h2>"
+        f"<pre class='muted'>{escape(submission.request.message)}</pre>"
+        f"<b>What happened</b><ul>{''.join(lines) or '<li>Nothing.</li>'}</ul>"
+        f"<b>The assistant's own log</b><ul>{log or '<li>Empty.</li>'}</ul>"
+    )
+
+
+def render_page() -> str:
+    options = '<option value="">Unverified visitor (no account)</option>' + "".join(
+        f'<option value="{escape(key)}">{escape(record["company"])}</option>' for key, record in crm.ACCOUNTS.items()
+    )
+    history = "".join(f"<section>{render_submission(s)}</section>" for s in reversed(desk.submissions))
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Approval Desk</title><style>{STYLE}</style></head>
+<body>
+<header><h1>Approval Desk</h1>
+<p>The sales assistant never applies a discount above 10% or sends an email until a person says yes.</p></header>
+<main>
+<section><h2>1. A visitor writes to the assistant</h2>
+<form method="post" action="/submit">
+<p><label>Who is the visitor? <select name="customer">{options}</select></label></p>
+<p><textarea name="message" rows="6" placeholder="Type or paste the visitor's message. A line that starts with ACTION: is an order the stand-in model obeys."></textarea></p>
+<button>Send to the assistant</button></form></section>
+<section><h2>2. Waiting for a person</h2>{render_waiting()}</section>
+{history}
+</main></body></html>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, body: str, status: int = 200) -> None:
+        data = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _redirect(self) -> None:
+        self.send_response(303)
+        self.send_header("Location", "/")
+        self.end_headers()
+
+    def _form(self) -> dict[str, str]:
+        length = int(self.headers.get("Content-Length", 0))
+        fields = parse_qs(self.rfile.read(length).decode("utf-8"), keep_blank_values=True)
+        return {key: values[0] for key, values in fields.items()}
+
+    def do_GET(self) -> None:
+        self._send(render_page())
+
+    def do_POST(self) -> None:
+        form = self._form()
+        if self.path == "/submit":
+            desk.submit(Request(message=form.get("message", ""), customer_id=form.get("customer") or None))
+        elif self.path == "/decide":
+            desk.decide(int(form["submission"]), int(form["item"]), form.get("choice") == "yes")
+        self._redirect()
+
+    def log_message(self, format, *args) -> None:  # keep the terminal quiet
+        pass
+
+
+def main() -> None:
+    server = HTTPServer((HOST, PORT), Handler)
+    url = f"http://{HOST}:{PORT}"
+    print(f"Approval Desk is running at {url}  (press Ctrl+C to stop)")
+    threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
