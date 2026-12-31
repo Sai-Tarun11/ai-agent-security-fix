@@ -28,6 +28,7 @@ The value is trust: a company can switch the assistant on for customers because 
 - The five safeguards are enforced in the assistant's code (`assistant/tools.py`, `assistant/intake.py`), not in the model's instructions. The tests use a stand-in model that obeys every order it sees, so the safeguards hold even when the model is tricked every time.
 - `assistant/desk.py` is the approver. Until a person decides, the answer is no and the action waits. When they decide, the same request runs again with their decisions on the real assistant code.
 - `assistant/blackbox.py` is the recorder: one JSON line per entry in `blackbox.jsonl`, chained with SHA-256 fingerprints. `python -m assistant.blackbox` checks the log, and `python -m assistant.blackbox demo` shows it catching an edit.
+- Chats: a verified customer who comes back is asked whether to resume their previous chat or start a new one. Nobody else is asked: an unverified visitor has no identity, and a customer can only ever resume their own chat. The black box records the chat number and whether it was resumed.
 - `assistant/web.py` is one page on Python's built-in web server. Nothing to install. Run `python -m assistant.web`.
 
 ## What it is not

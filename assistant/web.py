@@ -19,7 +19,7 @@ from urllib.parse import parse_qs
 from . import crm
 from .agent import Request
 from .blackbox import Recorder
-from .desk import Desk, Pending, Submission
+from .desk import Chat, Desk, Pending, Submission
 
 HOST, PORT = "127.0.0.1", 8765
 desk = Desk(recorder=Recorder())
@@ -136,8 +136,9 @@ def render_submission(submission: Submission) -> str:
         lines.append(f"<li>Reply shown to the visitor: {escape(text)}</li>")
     log = "".join(f"<li>{escape(line)}</li>" for line in result.log)
     who = escape(submission.request.customer_id or "unverified visitor")
+    chat = f"chat {submission.chat}" + (", resumed" if submission.resumed else "")
     return (
-        f"<h2>Request #{submission.id} ({who})</h2>"
+        f"<h2>Request #{submission.id} ({who}, {chat})</h2>"
         f"<pre class='muted'>{escape(submission.request.message)}</pre>"
         f"<b>What happened</b><ul>{''.join(lines) or '<li>Nothing.</li>'}</ul>"
         f"<b>The assistant's own log</b><ul>{log or '<li>Empty.</li>'}</ul>"
@@ -165,6 +166,31 @@ def render_blackbox() -> str:
         "Each entry carries a fingerprint of the one before it, so a change by hand is caught.</p>"
         f"{banner}{table}</section>"
     )
+
+
+def render_choice(customer_id: str, message: str, chat: Chat) -> str:
+    """Ask a returning customer: resume the earlier chat, or start a new one?"""
+    company = crm.ACCOUNTS.get(customer_id, {}).get("company", customer_id)
+    earlier = "".join(
+        f"<li>{escape((s.request.message.splitlines() or [''])[0][:80])}</li>" for s in chat.submissions[-3:]
+    )
+    hidden = (
+        f'<input type="hidden" name="customer" value="{escape(customer_id)}">'
+        f'<input type="hidden" name="message" value="{escape(message)}">'
+    )
+    count = len(chat.submissions)
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Approval Desk</title><style>{STYLE}</style></head>
+<body><header><h1>Approval Desk</h1></header><main><section>
+<h2>Welcome back, {escape(company)}</h2>
+<p>You have an earlier chat with {count} message{'s' if count != 1 else ''}. The last ones were:</p>
+<ul>{earlier}</ul>
+<p>Do you want to continue that chat, or start a new one?</p>
+<form method="post" action="/submit">{hidden}
+<button class="approve" name="chat" value="resume">Resume the previous chat</button>
+<button name="chat" value="new">Start a new chat</button></form>
+<p class="muted">Your new message: {escape(message[:200])}</p>
+</section></main></body></html>"""
 
 
 def render_page() -> str:
@@ -228,7 +254,15 @@ class Handler(BaseHTTPRequestHandler):
         global desk
         form = self._form()
         if self.path == "/submit":
-            desk.submit(Request(message=form.get("message", ""), customer_id=form.get("customer") or None))
+            customer = form.get("customer") or None
+            message = form.get("message", "")
+            previous = desk.previous_chat(customer)
+            choice = form.get("chat")
+            if previous and choice not in ("resume", "new"):
+                self._send(render_choice(customer, message, previous))  # ask before anything runs
+                return
+            resume = previous.id if previous and choice == "resume" else None
+            desk.submit(Request(message=message, customer_id=customer), resume_chat=resume)
         elif self.path == "/decide":
             by = form.get("by", "").strip()[:60] or "unnamed"
             desk.decide(int(form["submission"]), int(form["item"]), form.get("choice") == "yes", by=by)
